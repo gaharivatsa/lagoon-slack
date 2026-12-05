@@ -132,9 +132,20 @@ pub fn write<T: Serialize>(dir: &Path, name: &str, value: &T) -> Result<(), Stri
     let json = serde_json::to_vec_pretty(value).map_err(|e| format!("{name}: {e}"))?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let tmp = dir.join(format!("{name}.tmp"));
-    let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp).map_err(|e| format!("{name}: {e}"))?;
-    file.write_all(&json).map_err(|e| format!("{name}: {e}"))?;
-    std::fs::rename(&tmp, dir.join(name)).map_err(|e| format!("{name}: {e}"))
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut file| file.write_all(&json))
+        .and_then(|()| std::fs::rename(&tmp, dir.join(name)));
+    if let Err(e) = written {
+        // A failed write or rename leaves no half-written temporary file behind.
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("{name}: {e}"));
+    }
+    Ok(())
 }
 
 /// The newest timestamps (Slack's sort as numbers do: the same digits before the point, for years).
@@ -197,6 +208,16 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lagoon-slack-state-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn a_failed_write_leaves_no_temporary_file() {
+        let dir = folder("failed-write");
+        // The target is a non-empty directory, so the rename fails after the temporary file is written.
+        std::fs::create_dir_all(dir.join("state.json/x")).unwrap();
+        assert!(write(&dir, "state.json", &vec![1, 2, 3]).is_err());
+        assert!(!dir.join("state.json.tmp").exists(), "the temporary file is removed");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

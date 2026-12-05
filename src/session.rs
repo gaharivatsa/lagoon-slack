@@ -208,7 +208,17 @@ impl Keychain {
             .spawn()
             .map_err(|e| format!("could not run security: {e}"))?;
         let line = format!("add-generic-password -U -a \"{}\" -s \"{service}\" -w \"{value}\"\n", self.account);
-        child.stdin.take().ok_or("security took no input")?.write_all(line.as_bytes()).map_err(|e| format!("saving {service}: {e}"))?;
+        // The child's stdin is closed when the write ends (its handle drops here), so `security` sees the end of input.
+        let written = match child.stdin.take() {
+            Some(mut stdin) => stdin.write_all(line.as_bytes()).map_err(|e| format!("saving {service}: {e}")),
+            None => Err("security took no input".to_string()),
+        };
+        if let Err(e) = written {
+            // Reap the child before returning: a failed write must not leave a `security` process behind.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e);
+        }
         let out = child.wait_with_output().map_err(|e| format!("saving {service}: {e}"))?;
         let err = String::from_utf8_lossy(&out.stderr);
         if !out.status.success() || !err.trim().is_empty() {
@@ -223,6 +233,27 @@ mod tests {
     use super::*;
 
     const TOKEN: &str = "xoxc-1234567890-1234567890-1234567890-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    #[test]
+    fn a_failed_write_to_security_reaps_the_child() {
+        use std::os::unix::fs::PermissionsExt;
+        // A stand-in for `security` that closes its input and would otherwise linger.
+        let dir = std::env::temp_dir().join(format!("lagoon-slack-keychain-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tool = dir.join("security");
+        std::fs::write(&tool, "#!/bin/sh\nexec 0<&-\nwhile :; do sleep 1; done\n").unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let k = Keychain { tool: tool.to_string_lossy().into_owned(), account: "me".into() };
+        // A value large enough that the write cannot fit in the pipe once the child closed its end.
+        let value = "a".repeat(1 << 20);
+        let started = std::time::Instant::now();
+        assert!(k.set("svc", &value).is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(10), "returned without waiting for the child to end on its own");
+        // The stand-in is gone: killed and reaped, not left running (before, `?` returned and it kept looping).
+        let left = Command::new("/usr/bin/pgrep").arg("-f").arg(tool.to_string_lossy().as_ref()).output().unwrap();
+        assert!(left.stdout.is_empty(), "still running: {}", String::from_utf8_lossy(&left.stdout));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_copied_request_gives_the_token_and_its_cookie() {

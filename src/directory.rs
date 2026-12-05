@@ -67,6 +67,20 @@ pub struct Directory {
     reading: Mutex<()>,
 }
 
+/// Writes `json` to `file` through a temporary file of its own (two saves never share one), removed if anything fails.
+fn write_atomically(file: &std::path::Path, json: &[u8]) -> std::io::Result<()> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let Some(dir) = file.parent() else { return Ok(()) };
+    std::fs::create_dir_all(dir)?;
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = file.with_extension(format!("json.{}.{n}.tmp", std::process::id()));
+    let written = std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, file));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
+}
+
 /// Whether a moment is within the last hour.
 fn recent(t: Option<SystemTime>) -> bool {
     t.and_then(|t| t.elapsed().ok()).is_some_and(|age| age < CHANNELS_AGAIN)
@@ -81,18 +95,15 @@ impl Directory {
     }
 
     async fn save(&self) {
-        let Some(file) = &self.file else { return };
+        let Some(file) = self.file.clone() else { return };
         let json = {
             let store = self.store.lock().await;
             serde_json::to_vec(&*store)
         };
-        if let (Ok(json), Some(dir)) = (json, file.parent()) {
-            let _ = std::fs::create_dir_all(dir);
-            let tmp = file.with_extension("json.tmp");
-            if std::fs::write(&tmp, json).is_ok() {
-                let _ = std::fs::rename(&tmp, file);
-            }
-        }
+        let Ok(json) = json else { return };
+        // The directory is a cache: a failed save is retried by the next one. The file is hundreds of KB, so it is
+        // written on the blocking pool, not on the async runtime's threads.
+        let _ = tokio::task::spawn_blocking(move || write_atomically(&file, &json)).await;
     }
 
     /// A person by id: the cache, else `users.info` (one person, never the whole list).
@@ -326,6 +337,21 @@ pub fn channel_of(c: &Value) -> Option<Channel> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_failed_save_leaves_no_temporary_file() {
+        let dir = std::env::temp_dir().join(format!("lagoon-slack-directory-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("directory.json");
+        std::fs::create_dir_all(file.join("x")).unwrap();
+        assert!(write_atomically(&file, b"{}").is_err());
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).collect();
+        assert!(left.is_empty(), "{left:?}");
+        std::fs::remove_dir_all(&file).unwrap();
+        write_atomically(&file, b"{\"a\":1}").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"{\"a\":1}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn people_and_channels_read_from_slack_objects() {
