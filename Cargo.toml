@@ -1,0 +1,37 @@
+[package]
+name = "lagoon-slack"
+version = "0.2.0"
+edition = "2024"
+description = "A Slack MCP server that works as you, with your own Slack web session, for Claude Code, Claude Desktop, Codex and lagoon"
+license = "MIT"
+repository = "https://github.com/gaharivatsa/lagoon-slack"
+readme = "README.md"
+publish = false
+
+[profile.release]
+strip = true
+lto = "thin"
+
+[dependencies]
+aes = "0.9.4"
+anyhow = "1.0.105"
+base64 = "0.23.1"
+cbc = { version = "0.2.1", features = ["alloc"] }
+clap = { version = "4.6.10", features = ["derive"] }
+hmac = "0.13.0"
+jiff = "1.1.0"
+libc = "0.2"
+pbkdf2 = "0.13.0"
+regex = "1.13.2"
+rmcp = { version = "3.12.1", features = ["server", "transport-io", "macros"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+schemars = "1.2.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha1 = "0.11.0"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["full"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
+wreq = { version = "6.0.0-rc.31", features = ["form", "json", "gzip", "brotli", "deflate"] }
+wreq-util = "3.0.0-rc.14"
