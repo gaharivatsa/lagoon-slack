@@ -417,7 +417,7 @@ pub fn definitions() -> Vec<Tool> {
             reads: false,
             destroys: true,
             switch: Some("SLACK_MCP_ADD_MESSAGE_TOOL"),
-            params: json!({ "channel_id": channel, "text": s("The message (Slack markdown)."), "thread_ts": s("Reply in this thread (its ts).") }),
+            params: json!({ "channel_id": channel, "text": s("The message (Slack markdown). With blocks: the text of the notification."), "blocks": { "type": "array", "items": { "type": "object" }, "description": "Block Kit blocks shown in place of text, for a layout text cannot give, such as a table block." }, "thread_ts": s("Reply in this thread (its ts).") }),
             required: &["channel_id", "text"],
         },
         Def {

@@ -155,7 +155,7 @@ people and channels by name (`@ada`, `#general`) and times in UTC.
 
 | Tool | What it does | Switch |
 | --- | --- | --- |
-| `conversations_add_message` | Posts a message as you (channel, DM, thread) | `SLACK_MCP_ADD_MESSAGE_TOOL` (or limit it: `C123,C456`, `!C789`) |
+| `conversations_add_message` | Posts a message as you (channel, DM, thread), as text or as Block Kit blocks (a table) | `SLACK_MCP_ADD_MESSAGE_TOOL` (or limit it: `C123,C456`, `!C789`) |
 | `reactions_add`, `reactions_remove` | Adds or removes an emoji reaction | `SLACK_MCP_REACTION_TOOL` |
 | `conversations_mark` | Marks a channel or DM as read | `SLACK_MCP_MARK_TOOL` |
 | `conversations_join`, `conversations_leave` | Joins or leaves a channel | `SLACK_MCP_MEMBERSHIP_TOOL` |

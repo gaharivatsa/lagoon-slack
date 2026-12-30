@@ -364,12 +364,25 @@ fn allowed_by(rule: &str, channel: &str) -> bool {
     rule.split(',').map(str::trim).any(|c| c == channel)
 }
 
+/// The message's blocks as Slack takes them (a JSON list), when any are given.
+fn blocks(args: &JsonObject) -> Result<Option<String>, SlackError> {
+    match args.get("blocks") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(list)) if list.is_empty() => Ok(None),
+        Some(list @ Value::Array(_)) => Ok(Some(list.to_string())),
+        Some(_) => Err(SlackError::Slack("blocks is a list of Block Kit blocks".into())),
+    }
+}
+
 async fn post(live: &Live, args: &JsonObject) -> Result<Value, SlackError> {
     let id = channel(live, args).await?;
     if !may_post(&id) {
         return Err(SlackError::Slack(format!("posting to {id} is not allowed by SLACK_MCP_ADD_MESSAGE_TOOL")));
     }
     let mut params = vec![("channel", id.clone()), ("text", required(args, "text")?.to_string()), ("mrkdwn", "true".to_string())];
+    if let Some(blocks) = blocks(args)? {
+        params.push(("blocks", blocks));
+    }
     if !arg(args, "thread_ts").is_empty() {
         params.push(("thread_ts", arg(args, "thread_ts").to_string()));
     }
@@ -468,5 +481,15 @@ mod tests {
         assert!(allowed_by("C1, C2", "C1") && !allowed_by("C1, C2", "C3"));
         assert!(allowed_by("!C9", "C1") && !allowed_by("!C9", "C9"));
         assert!(allowed_by("true", "C9") && allowed_by("", "C9"));
+    }
+
+    #[test]
+    fn blocks_go_as_a_json_list_or_not_at_all() {
+        let args = |v: Value| json!({ "blocks": v }).as_object().cloned().unwrap();
+        let table = json!([{ "type": "table", "rows": [[{ "type": "raw_text", "text": "A" }]] }]);
+        assert_eq!(blocks(&args(table.clone())).unwrap(), Some(table.to_string()));
+        assert_eq!(blocks(&args(json!([]))).unwrap(), None);
+        assert_eq!(blocks(&JsonObject::new()).unwrap(), None);
+        assert!(blocks(&args(json!("[]"))).is_err());
     }
 }
