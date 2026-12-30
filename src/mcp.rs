@@ -411,6 +411,16 @@ pub fn definitions() -> Vec<Tool> {
             required: &["file_id"],
         },
         Def {
+            name: "attachment_upload",
+            title: "Send files as you",
+            description: "Send files from this computer as you to a channel, DM or thread, all in one message (at most 10 files, 100 MB together).",
+            reads: false,
+            destroys: true,
+            switch: Some("SLACK_MCP_ADD_MESSAGE_TOOL"),
+            params: json!({ "channel_id": channel, "file_paths": { "type": "array", "items": { "type": "string" }, "description": "The files' full paths on this computer." }, "text": s("The message above the files (Slack markdown)."), "thread_ts": s("Send in this thread (its ts).") }),
+            required: &["channel_id", "file_paths"],
+        },
+        Def {
             name: "conversations_add_message",
             title: "Post a message as you",
             description: "Post a message as you in a channel, DM or thread.",
@@ -499,9 +509,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn there_are_21_tools_and_the_dangerous_ones_are_not_among_them() {
+    fn there_are_22_tools_and_the_dangerous_ones_are_not_among_them() {
         let names: Vec<String> = definitions().iter().map(|t| t.name.to_string()).collect();
-        assert_eq!(names.len(), 21, "{names:?}");
+        assert_eq!(names.len(), 22, "{names:?}");
         for gone in ["usergroups_create", "usergroups_update", "usergroups_users_update", "saved_clear_completed"] {
             assert!(!names.contains(&gone.to_string()));
         }

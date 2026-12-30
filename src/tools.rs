@@ -1,6 +1,8 @@
 //! What each Slack tool does, on Slack's Web API (and `client.counts` for unreads, the web app's own count of them).
 //! Answers are JSON for the agent; people and channels are named as people read them (`@ada`, `#general`).
 
+use std::path::PathBuf;
+
 use base64::Engine;
 use serde_json::{Value, json};
 
@@ -13,6 +15,10 @@ use rmcp::model::JsonObject;
 
 /// The most a file download reads.
 const MAX_FILE: usize = 5 * 1024 * 1024;
+/// The most one message's files hold together (they are read into memory).
+const MAX_UPLOAD: u64 = 100 * 1024 * 1024;
+/// The most files one message takes (Slack's own limit in its app).
+const MAX_UPLOAD_FILES: usize = 10;
 
 fn arg<'a>(args: &'a JsonObject, key: &str) -> &'a str {
     args.get(key).and_then(Value::as_str).map(str::trim).unwrap_or_default()
@@ -47,6 +53,7 @@ pub async fn call(live: &Live, name: &str, args: &JsonObject) -> Result<Value, S
         "usergroups_list" => usergroups_list(live, args).await,
         "saved_list" => saved_list(live, args).await,
         "attachment_get_data" => attachment(live, args).await,
+        "attachment_upload" => upload(live, args).await,
         "conversations_add_message" => post(live, args).await,
         "reactions_add" => reaction(live, args, "reactions.add").await,
         "reactions_remove" => reaction(live, args, "reactions.remove").await,
@@ -374,11 +381,17 @@ fn blocks(args: &JsonObject) -> Result<Option<String>, SlackError> {
     }
 }
 
-async fn post(live: &Live, args: &JsonObject) -> Result<Value, SlackError> {
+/// The channel a message or a file goes to, when posting there is allowed.
+async fn posting_channel(live: &Live, args: &JsonObject) -> Result<String, SlackError> {
     let id = channel(live, args).await?;
     if !may_post(&id) {
         return Err(SlackError::Slack(format!("posting to {id} is not allowed by SLACK_MCP_ADD_MESSAGE_TOOL")));
     }
+    Ok(id)
+}
+
+async fn post(live: &Live, args: &JsonObject) -> Result<Value, SlackError> {
+    let id = posting_channel(live, args).await?;
     let mut params = vec![("channel", id.clone()), ("text", required(args, "text")?.to_string()), ("mrkdwn", "true".to_string())];
     if let Some(blocks) = blocks(args)? {
         params.push(("blocks", blocks));
@@ -388,6 +401,110 @@ async fn post(live: &Live, args: &JsonObject) -> Result<Value, SlackError> {
     }
     let v = live.slack.call("chat.postMessage", &params).await?;
     Ok(json!({ "posted": true, "channel": v.get("channel"), "ts": v.get("ts") }))
+}
+
+/// A file read from this Mac, ready to send.
+#[derive(Debug, PartialEq, Eq)]
+struct LocalFile {
+    name: String,
+    bytes: Vec<u8>,
+}
+
+/// The files to send: a list of paths (or one path), each absolute or from `~`.
+fn file_paths(args: &JsonObject) -> Result<Vec<PathBuf>, SlackError> {
+    let written: Vec<&str> = match args.get("file_paths") {
+        Some(Value::String(one)) => vec![one.as_str()],
+        Some(Value::Array(list)) => {
+            list.iter().map(Value::as_str).collect::<Option<_>>().ok_or_else(|| SlackError::Input("file_paths is a list of paths".into()))?
+        }
+        _ => Vec::new(),
+    };
+    if written.is_empty() {
+        return Err(SlackError::Input("file_paths is needed: the files' full paths".into()));
+    }
+    if written.len() > MAX_UPLOAD_FILES {
+        return Err(SlackError::Input(format!("a message takes at most {MAX_UPLOAD_FILES} files")));
+    }
+    written
+        .into_iter()
+        .map(|p| {
+            let path = match (p.strip_prefix("~/"), std::env::home_dir()) {
+                (Some(rest), Some(home)) => home.join(rest),
+                _ => PathBuf::from(p),
+            };
+            // This program's own folder is wherever its client started it, so a relative path would name a surprise.
+            if path.is_absolute() { Ok(path) } else { Err(SlackError::Input(format!("{p}: give the file's full path"))) }
+        })
+        .collect()
+}
+
+/// Reads every file, or says which one cannot be sent and why.
+async fn read_files(paths: &[PathBuf]) -> Result<Vec<LocalFile>, SlackError> {
+    let mut files = Vec::new();
+    let mut total = 0;
+    for path in paths {
+        let refuse = |why: String| SlackError::Input(format!("{}: {why}", path.display()));
+        let about = tokio::fs::metadata(path).await.map_err(|e| refuse(e.to_string()))?;
+        if !about.is_file() {
+            return Err(refuse("not a file".into()));
+        }
+        if about.len() == 0 {
+            return Err(refuse("the file is empty, and Slack takes no empty files".into()));
+        }
+        total += about.len();
+        if total > MAX_UPLOAD {
+            return Err(refuse(format!("the files are over {} MB together", MAX_UPLOAD / 1024 / 1024)));
+        }
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        files.push(LocalFile { name, bytes: tokio::fs::read(path).await.map_err(|e| refuse(e.to_string()))? });
+    }
+    Ok(files)
+}
+
+/// Posts files as one message. Every file is read, then sent, before Slack is asked to post any, so one that fails
+/// leaves nothing in the channel.
+async fn upload(live: &Live, args: &JsonObject) -> Result<Value, SlackError> {
+    let files = read_files(&file_paths(args)?).await?;
+    let id = posting_channel(live, args).await?;
+    let mut sent = Vec::new();
+    for file in files {
+        let v = live.slack.call("files.getUploadURLExternal", &[("filename", file.name.clone()), ("length", file.bytes.len().to_string())]).await?;
+        let given = |key: &str| v.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+        live.slack.upload(&given("upload_url"), file.bytes).await?;
+        sent.push(json!({ "id": given("file_id"), "title": file.name }));
+    }
+    let mut params = vec![("files", json!(sent).to_string()), ("channel_id", id.clone())];
+    for (key, param) in [("text", "initial_comment"), ("thread_ts", "thread_ts")] {
+        if !arg(args, key).is_empty() {
+            params.push((param, arg(args, key).to_string()));
+        }
+    }
+    live.slack.call("files.completeUploadExternal", &params).await?;
+    let first = sent.first().and_then(|f| f.get("id")).and_then(Value::as_str).unwrap_or_default();
+    match shared_ts(live, first, &id).await {
+        Some(ts) => Ok(json!({ "posted": true, "channel": id, "ts": ts, "files": sent })),
+        None => Ok(json!({
+            "posted": "not seen yet", "channel": id, "files": sent,
+            "note": "Slack took the files but does not show them in the channel yet: read the channel before sending them again."
+        })),
+    }
+}
+
+/// The message a file was posted in. Slack posts it a moment after it says ok, so it is asked for a few times.
+async fn shared_ts(live: &Live, file: &str, channel: &str) -> Option<String> {
+    for _ in 0..10 {
+        if let Ok(v) = live.slack.call("files.info", &[("file", file.to_string())]).await
+            && let Some(ts) = share_in(&v, channel)
+        {
+            return Some(ts);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    }
+    None
+}
+
+fn share_in(info: &Value, channel: &str) -> Option<String> {
+    ["private", "public"].iter().find_map(|kind| info.pointer(&format!("/file/shares/{kind}/{channel}/0/ts")).and_then(Value::as_str).map(str::to_string))
 }
 
 async fn reaction(live: &Live, args: &JsonObject, method: &str) -> Result<Value, SlackError> {
@@ -491,5 +608,50 @@ mod tests {
         assert_eq!(blocks(&args(json!([]))).unwrap(), None);
         assert_eq!(blocks(&JsonObject::new()).unwrap(), None);
         assert!(blocks(&args(json!("[]"))).is_err());
+    }
+
+    fn given(v: Value) -> JsonObject {
+        json!({ "file_paths": v }).as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn files_are_named_by_full_path() {
+        assert_eq!(file_paths(&given(json!(["/a/b.pdf", "/c.txt"]))).unwrap(), [PathBuf::from("/a/b.pdf"), PathBuf::from("/c.txt")]);
+        assert_eq!(file_paths(&given(json!("/a/b.pdf"))).unwrap(), [PathBuf::from("/a/b.pdf")]);
+        assert_eq!(file_paths(&given(json!(["~/b.pdf"]))).unwrap(), [std::env::home_dir().unwrap().join("b.pdf")]);
+        for wrong in [json!(["b.pdf"]), json!([]), json!(null), json!([1]), json!(vec!["/a"; MAX_UPLOAD_FILES + 1])] {
+            assert!(file_paths(&given(wrong.clone())).is_err(), "{wrong}");
+        }
+        assert!(file_paths(&JsonObject::new()).is_err());
+    }
+
+    #[tokio::test]
+    async fn only_files_with_something_in_them_are_read() {
+        let dir = std::env::temp_dir().join(format!("lagoon-slack-upload-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (good, empty, huge) = (dir.join("good.txt"), dir.join("empty.txt"), dir.join("huge.bin"));
+        std::fs::write(&good, "hello").unwrap();
+        std::fs::write(&empty, "").unwrap();
+        std::fs::File::create(&huge).unwrap().set_len(MAX_UPLOAD).unwrap();
+        assert_eq!(read_files(std::slice::from_ref(&good)).await.unwrap(), [LocalFile { name: "good.txt".into(), bytes: b"hello".to_vec() }]);
+        for (paths, why) in [
+            (vec![good.clone(), empty], "empty"),
+            (vec![dir.clone()], "not a file"),
+            (vec![dir.join("none.txt")], "none.txt"),
+            (vec![good, huge], "100 MB together"),
+        ] {
+            let said = read_files(&paths).await.unwrap_err().to_string();
+            assert!(said.contains(why), "{said}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_message_of_a_posted_file_is_found_by_its_channel() {
+        let info = json!({ "file": { "shares": { "private": { "D1": [{ "ts": "1.2" }] }, "public": { "C1": [{ "ts": "3.4" }] } } } });
+        assert_eq!(share_in(&info, "D1").as_deref(), Some("1.2"));
+        assert_eq!(share_in(&info, "C1").as_deref(), Some("3.4"));
+        assert_eq!(share_in(&info, "C2"), None);
+        assert_eq!(share_in(&json!({ "file": { "shares": {} } }), "D1"), None);
     }
 }

@@ -8,7 +8,7 @@ reads from `auth` and `channels --json`.
 ## Commands
 | Command | Does |
 | --- | --- |
-| `lagoon-slack [mcp]` | MCP over stdio: 21 tools; starts signed out when there is no usable session |
+| `lagoon-slack [mcp]` | MCP over stdio: 22 tools; starts signed out when there is no usable session |
 | `lagoon-slack auth [paste…\|-]` | save a session (cURL copy, `xoxc`+`xoxd`, or the token alone + the browser's `d` cookie) |
 | `lagoon-slack auth --check` / `--sign-out` | who is signed in (exit 0, 3 signed out, 4 none, 5 refused) / forget it |
 | `lagoon-slack watch` | push what concerns the person to lagoon's Inbox (read-only) |

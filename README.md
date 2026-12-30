@@ -124,7 +124,7 @@ args = ["mcp"]
 **lagoon:** Settings › Connections › Slack › Add. lagoon then asks before each tool you have not set to Allow, and can
 sign you in from its Inbox when Slack ends the session.
 
-## The tools (21)
+## The tools (22)
 
 Your client decides each tool: allow the read tools, keep the ones that act as you on "ask". Answers are JSON, with
 people and channels by name (`@ada`, `#general`) and times in UTC.
@@ -156,6 +156,7 @@ people and channels by name (`@ada`, `#general`) and times in UTC.
 | Tool | What it does | Switch |
 | --- | --- | --- |
 | `conversations_add_message` | Posts a message as you (channel, DM, thread), as text or as Block Kit blocks (a table) | `SLACK_MCP_ADD_MESSAGE_TOOL` (or limit it: `C123,C456`, `!C789`) |
+| `attachment_upload` | Sends files from this Mac as you, in one message (channel, DM, thread; at most 10 files, 100 MB together) | `SLACK_MCP_ADD_MESSAGE_TOOL`, with the same limits |
 | `reactions_add`, `reactions_remove` | Adds or removes an emoji reaction | `SLACK_MCP_REACTION_TOOL` |
 | `conversations_mark` | Marks a channel or DM as read | `SLACK_MCP_MARK_TOOL` |
 | `conversations_join`, `conversations_leave` | Joins or leaves a channel | `SLACK_MCP_MEMBERSHIP_TOOL` |

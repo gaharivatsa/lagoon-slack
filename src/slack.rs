@@ -15,6 +15,10 @@ use crate::session::Session;
 const SESSION_ENDED: [&str; 5] = ["invalid_auth", "not_authed", "token_revoked", "token_expired", "account_inactive"];
 /// The most a call waits for Slack.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// The most one file's upload waits (the whole file on a slow line).
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+/// Where Slack keeps files: the only place a file is read from or sent to.
+const FILES: &str = "https://files.slack.com/";
 /// The longest wait a rate limit is honoured for before the call gives up.
 const MAX_RATE_WAIT: Duration = Duration::from_secs(60);
 
@@ -26,6 +30,8 @@ pub enum SlackError {
     Slack(String),
     #[error("Slack is limiting calls: try again in {0} s")]
     RateLimited(u64),
+    #[error("{0}")]
+    Input(String),
     #[error("could not reach Slack: {0}")]
     Network(String),
 }
@@ -155,7 +161,7 @@ impl Slack {
 
     /// Downloads a file's private address with the session (a message's attachment), at most `max` bytes.
     pub async fn download(&self, url: &str, max: usize) -> Result<Vec<u8>, SlackError> {
-        if !url.starts_with("https://files.slack.com/") {
+        if !url.starts_with(FILES) {
             return Err(SlackError::Slack("not a Slack file address".into()));
         }
         let response = self
@@ -168,6 +174,27 @@ impl Slack {
             .map_err(|e| SlackError::Network(e.to_string()))?;
         let bytes = response.bytes().await.map_err(|e| SlackError::Network(e.to_string()))?;
         Ok(bytes.iter().take(max).copied().collect())
+    }
+
+    /// Sends a file's bytes to the one-time address Slack gave for it (`files.getUploadURLExternal`). The address is
+    /// the permission: neither the token nor the cookie goes with it.
+    pub async fn upload(&self, url: &str, bytes: Vec<u8>) -> Result<(), SlackError> {
+        if !url.starts_with(FILES) {
+            return Err(SlackError::Slack("not a Slack file address".into()));
+        }
+        let response = self
+            .http
+            .post(url)
+            .timeout(UPLOAD_TIMEOUT)
+            .header("Content-Type", "application/octet-stream")
+            .body(bytes)
+            .send()
+            .await
+            .map_err(|e| SlackError::Network(e.to_string()))?;
+        if !response.status().is_success() {
+            return Err(SlackError::Slack(format!("{} to the file's upload", response.status().as_u16())));
+        }
+        Ok(())
     }
 }
 
